@@ -1,6 +1,8 @@
 # tis-rip
 
-Downloads Toyota repair manuals, collision repair manuals, and electrical wiring diagrams from [Toyota TIS (techinfo.toyota.com)](https://techinfo.toyota.com) and saves them as PDFs organized by section.
+Downloads Toyota repair manuals, collision repair manuals, and electrical wiring diagrams from [Toyota TIS (techinfo.toyota.com)](https://techinfo.toyota.com) and saves them as PDFs, with a generated `index.html` that links every page by section.
+
+Runs on macOS and Windows. Linux should also work once the Chrome path is changed (see [Known limitations](#known-limitations)).
 
 ## Prerequisites
 
@@ -31,7 +33,7 @@ Google Chrome must be installed. The script also requires ChromeDriver — see [
 | `--all-filters` | Run non-interactively with no RM/BM filtering and fetch all available content |
 | `--render-from-cache` | Render missing PDFs from cached HTML and rebuild indexes without logging in |
 | `--reindex` | Rebuild indexes from cached TOCs without downloading or rendering |
-| `EM…` | Electrical wiring diagram ID |
+| `EM…` | Electrical wiring diagram ID (both the original and the newer format are supported; see [Electrical wiring diagrams](#electrical-wiring-diagrams)) |
 | `RM…` | Repair manual ID |
 | `BM…` | Collision repair manual ID |
 
@@ -67,18 +69,28 @@ Recovery examples:
 ./rip.py --choose-filters RM3560U
 ```
 
+## Electrical wiring diagrams
+
+Toyota publishes wiring diagrams (`EM…` IDs) in two formats. The script checks which one a document uses and handles it automatically:
+
+- **Original format** — each diagram is available as a PDF. The script downloads the `system`, `routing`, and `overall` diagrams and saves them to the output directory as `<fig> <name>.pdf`.
+- **Newer format** (used for more recent models) — diagrams are published as compressed SVG files (`.svgz`), often split into several parts per diagram. The script downloads the `system` and `routing` diagrams using your logged-in browser session and saves them to the **cache directory** as `<cache>/<EM id>/<system|routing>/<part>.svgz`. These files are not converted to PDF, and an empty folder is created for them in the output directory. You can open `.svgz` files directly in most web browsers or in a vector editor such as Inkscape.
+
+The script prints `Detected new EWD format for <EM id>` when it uses the newer format.
+
 ## Output structure
+
+Repair and collision manuals:
 
 ```
 <output>/
   <doc_id>/
     <filter selection>/
+      index.html
       html/
         <TIS Page Id>.html
       pdf/
-        <Section>/
-          <Subsection>/
-            <Page Title>.pdf
+        <TIS Page Id>.pdf
 ```
 
 For example:
@@ -86,13 +98,28 @@ For example:
 GR Corolla Service Manual/
   RM3560U/
     models_GR Corolla__engines_G16E_GTS__years_2025/
+      index.html
       html/
         RM100000002QJU4.html
       pdf/
-        General/
-          INTRODUCTION/
-            IDENTIFICATION INFORMATION/
-              VEHICLE IDENTIFICATION AND SERIAL NUMBERS_ 2024 _ 2025 MY GR Corolla Corolla Corolla Hatchback Corolla HV _08_2023 _ 09_2024_.pdf
+        RM100000002QJU4.pdf
+```
+
+PDFs are stored in one folder and named by TIS page ID, which keeps file paths short. Open `index.html` to browse the manual by section and title, with links to the HTML and PDF of each page.
+
+> **Upgrading from an earlier version:** older versions saved PDFs in nested `<Section>/<Subsection>/<Page Title>.pdf` folders. Those files aren't reused. Re-running renders the PDFs again into the single `pdf/` folder from the cached HTML, without downloading the pages again. You can delete the old nested folders afterwards.
+
+Wiring diagrams (original format):
+
+```
+<output>/
+  <EM id>/
+    system/
+      <fig> <name>.pdf
+    routing/
+      ...
+    overall/
+      ...
 ```
 
 Intermediate HTML files, `toc.xml`, and temporary downloads are cached under the cache directory so re-runs skip already-downloaded pages. Output HTML, PDFs, and the generated `index.html` are written under the output directory.
@@ -119,7 +146,11 @@ def make_pdf(src, dest):
     subprocess.run([r"C:\Program Files\Google\Chrome\Application\chrome.exe", ...])
 ```
 
-Since the backslash is an escape character in Python, for Windows paths you can either use the `r` raw string prefix and enter the path exactly as displayed in Windows (as in the example above), or use forward slashes as Python will accept this on Windows. 
+Since the backslash is an escape character in Python, for Windows paths you can either use the `r` raw string prefix and enter the path exactly as displayed in Windows (as in the example above), or use forward slashes as Python will accept this on Windows.
+
+### Newer-format wiring diagrams are not converted to PDF
+
+For wiring diagrams in the newer format, the script saves the `.svgz` files to the cache directory and doesn't make PDFs. It also doesn't download the `overall` diagrams for this format. See [Electrical wiring diagrams](#electrical-wiring-diagrams).
 
 ### ChromeDriver version must match Chrome
 
@@ -135,4 +166,6 @@ You must have an active Toyota TIS subscription. The script pauses at login so y
 - The cache directory stores temporary downloads plus cached TOCs and HTML, and is cleared only for the temporary download staging area on each run.
 - Generated manual caches and `output/` are ignored by git.
 - The cert warning (`Error parsing certificate`) printed during headless PDF rendering is harmless.
+- Pages are read and written as UTF-8, so titles with characters such as `Ω` or non-breaking spaces work on Windows as well as macOS.
+- The Chrome profile and PDF output paths are resolved to absolute paths, so Chrome finds them wherever it starts from.
 - Document IDs (e.g. `RM3560U`, `BM3560U`) can be found in the TIS URL when browsing a manual.
