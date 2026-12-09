@@ -4,6 +4,38 @@ Downloads Toyota repair manuals, collision repair manuals, and electrical wiring
 
 Runs on macOS and Windows. Linux should also work once the Chrome path is changed (see [Known limitations](#known-limitations)).
 
+## Status of recent changes
+
+| Change | Status |
+|---|---|
+| Windows compatibility fixes (UTF-8 handling, non-breaking spaces in section names, absolute paths for Chrome) | Tested successfully on Windows |
+| Support for the newer wiring diagram (EWD) format | **Experimental, untested** |
+| Single `pdf/` output folder with PDFs named by TIS page ID | **Experimental, untested** |
+
+The experimental changes were added in these four commits:
+
+| Commit | Description |
+|---|---|
+| `270a4a1` | Added EWD downloader for format used with newer car models |
+| `14fbec9` | Dismiss JS alert for direct navigation to SVGZ |
+| `a7e48d4` | Use browser cookies to fetch SVGZ |
+| `0118ebe` | Flatten pdf output paths |
+
+They only change `rip.py`. If they break anything, go back to the last tested version, commit `c479aeb`, which has all of the Windows fixes. Use one of these methods:
+
+- **Keep the rest of the repository and swap out only `rip.py`:**
+  ```
+  git checkout c479aeb -- rip.py
+  ```
+  To return to the latest version later, run `git checkout HEAD -- rip.py`.
+- **Undo the four commits permanently** with new commits that reverse them, keeping the history:
+  ```
+  git revert 0118ebe a7e48d4 14fbec9 270a4a1
+  ```
+- **Without git:** download the tested [`rip.py`](https://github.com/nlafevers/tis-rip/blob/c479aeb02250d9e1f86b645ed69c73c3c9273409/rip.py) (use the **Download raw file** button) and replace your copy.
+
+After rolling back, PDFs are saved in nested `<Section>/<Subsection>/<Page Title>.pdf` folders again, as described in that version's README. Newer-format wiring diagrams are not supported.
+
 ## Prerequisites
 
 Python 3 and the following packages:
@@ -71,6 +103,8 @@ Recovery examples:
 
 ## Electrical wiring diagrams
 
+> **Note:** support for the newer format is experimental and untested. See [Status of recent changes](#status-of-recent-changes).
+
 Toyota publishes wiring diagrams (`EM…` IDs) in two formats. The script checks which one a document uses and handles it automatically:
 
 - **Original format** — each diagram is available as a PDF. The script downloads the `system`, `routing`, and `overall` diagrams and saves them to the output directory as `<fig> <name>.pdf`.
@@ -104,6 +138,8 @@ GR Corolla Service Manual/
       pdf/
         RM100000002QJU4.pdf
 ```
+
+> **Note:** this single-folder layout is experimental and untested. See [Status of recent changes](#status-of-recent-changes).
 
 PDFs are stored in one folder and named by TIS page ID, which keeps file paths short. Open `index.html` to browse the manual by section and title, with links to the HTML and PDF of each page.
 
