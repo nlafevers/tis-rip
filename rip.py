@@ -89,7 +89,7 @@ def output_ewd_system_dir(output_root, doc_id, system_name):
 
 def fix_links(fn):
     modified = False
-    doc = open(fn, 'r').read()
+    doc = open(fn, 'r', encoding='utf-8').read()
     soup = BeautifulSoup(doc, 'lxml')
     for link in soup.find_all("a"):
         href = link.get('href')
@@ -109,7 +109,7 @@ def fix_links(fn):
     
     if modified:
         print("Writing ", fn)
-        with open(fn, 'w') as fh:
+        with open(fn, 'w', encoding='utf-8') as fh:
             fh.write(soup.prettify())
 
 
@@ -333,7 +333,7 @@ def inject_and_save_html(driver, dest_path):
     if not src or not src.strip():
         raise RuntimeError("Injected HTML was empty for " + dest_path)
 
-    with open(dest_path, 'w') as fh:
+    with open(dest_path, 'w', encoding='utf-8') as fh:
         fh.write(src)
 
     fix_links(dest_path)
@@ -670,8 +670,24 @@ def resolve_filter_selection(cache_root, doc_id, root, override_selection=None, 
     save_selection(cache_root, doc_id, selection)
     return selection
 
+def fetch_svgz_with_session(driver, url, dest_path):
+    """Download a binary file using the browser's current session cookies."""
+    import requests
+    cookies = {c['name']: c['value'] for c in driver.get_cookies()}
+    headers = {
+        'User-Agent': driver.execute_script("return navigator.userAgent"),
+        'Referer': 'https://techinfo.toyota.com/',
+    }
+    response = requests.get(url, cookies=cookies, headers=headers, stream=True)
+    if response.status_code != 200:
+        return False
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    with open(dest_path, 'wb') as fh:
+        for chunk in response.iter_content(chunk_size=8192):
+            fh.write(chunk)
+    return True
 
-def download_ewd(driver, ewd, output_dir, cache_root):
+def download_ewd_v1(driver, ewd, output_dir, cache_root):
     SYSTEMS = ["system", "routing", "overall"]
     download_dir = cache_download_dir(cache_root)
 
@@ -714,6 +730,91 @@ def download_ewd(driver, ewd, output_dir, cache_root):
                 continue
             shutil.move(dl_path, fn)
             print("Done ", name)
+
+def download_ewd_v2(driver, ewd, output_dir, cache_root):
+    """Handle newer EWD format with TitleList/System/division structure and SVGZ files."""
+    SECTIONS = ["system", "routing"]
+    base_url = "https://techinfo.toyota.com/t3Portal/external/en/ewdappu/" + ewd + "/ewd/contents/"
+
+    for section in SECTIONS:
+        title_url = base_url + section + "/title.xml"
+        cache_dir = cache_ewd_system_dir(cache_root, ewd, section)
+        os.makedirs(cache_dir, exist_ok=True)
+        title_cache = os.path.join(cache_dir, "title.xml")
+
+        if not os.path.exists(title_cache):
+            print("Fetching", title_url)
+            xml_src = fetch_xml_document(driver, title_url)
+            xml_src = xml_src.replace('\xa0', ' ')
+            with open(title_cache, 'w', encoding='utf-8') as fh:
+                fh.write(xml_src)
+
+        tree = parse_xml_file(title_cache)
+        root = tree.getroot()
+
+        # collect unique fig names to avoid re-downloading shared figures
+        seen_figs = set()
+
+        for system in root.findall("System"):
+            name_el = system.find("name")
+            name = name_el.text.strip() if name_el is not None and name_el.text else "Unknown"
+            fig_el = system.find("fig")
+            if fig_el is None or not fig_el.text:
+                continue
+            fig = fig_el.text.strip()
+
+            if fig in seen_figs:
+                continue
+            seen_figs.add(fig)
+
+            output_section_dir = output_ewd_system_dir(output_dir, ewd, section)
+            os.makedirs(output_section_dir, exist_ok=True)
+
+            # collect all division filenames for this fig
+            divisions = [d.text.strip() for d in system.findall("division") if d.text]
+
+            if not divisions:
+                continue
+
+            # check if we already have all divisions cached
+            all_cached = all(
+                os.path.exists(os.path.join(cache_dir, d + ".svgz"))
+                for d in divisions
+            )
+            if all_cached:
+                print("Already cached:", fig)
+                continue
+
+            for div in divisions:
+                svgz_url = base_url + section + "/fig/" + div + ".svgz"
+                cache_path = os.path.join(cache_dir, div + ".svgz")
+                if os.path.exists(cache_path):
+                    continue
+                print("  Downloading", div, "...")
+                success = fetch_svgz_with_session(driver, svgz_url, cache_path)
+                if not success:
+                    print("  Failed to download", div)
+                    continue
+                print("  Done", div)
+
+
+def is_new_ewd_format(driver, ewd):
+    """Detect whether this EWD uses the new TitleList format."""
+    url = "https://techinfo.toyota.com/t3Portal/external/en/ewdappu/" + ewd + "/ewd/contents/system/title.xml"
+    try:
+        driver.get(url)
+        xml_src = get_xml_viewer_source(driver)
+        return "<TitleList" in xml_src
+    except Exception:
+        return False
+
+def download_ewd(driver, ewd, output_dir, cache_root):
+    if is_new_ewd_format(driver, ewd):
+        print("Detected new EWD format for", ewd)
+        download_ewd_v2(driver, ewd, output_dir, cache_root)
+    else:
+        # original code here (renamed to download_ewd_v1)
+        download_ewd_v1(driver, ewd, output_dir, cache_root)
 
 def toc_parse_items(cache_root, output_root, doc_id, items, ancestors=None, filter_spec=None, inherited_metadata=None):
     if ancestors is None:
@@ -831,9 +932,7 @@ def flat_artifact_path(output_root, href, extension):
 
 def pdf_output_path(output_root, breadcrumb, href):
     pdf_root = os.path.join(output_root, "pdf")
-    if not breadcrumb:
-        return flat_artifact_path(pdf_root, href, "pdf")
-    return breadcrumb_artifact_path(breadcrumb, pdf_root, "pdf")
+    return flat_artifact_path(pdf_root, href, "pdf")
 
 
 def html_output_path(output_root, breadcrumb, href):
@@ -918,6 +1017,7 @@ def download_manual(driver, t, doc_id, output_dir, cache_root, filter_selection=
         print("Downloading the TOC for", doc_id)
         url = "https://techinfo.toyota.com/t3Portal/external/en/" + t + "/" + doc_id + "/toc.xml"
         xml_src = fetch_xml_document(driver, url)
+        xml_src = xml_src.replace('\xa0', ' ')
         with open(toc_path, 'w') as fh:
             fh.write(xml_src)
 
@@ -1046,7 +1146,7 @@ def make_pdf(src, dest):
     result = subprocess.run(
         [
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "--print-to-pdf=" + dest,
+            "--print-to-pdf=" + os.path.abspath(dest),
             "--no-pdf-header-footer",
             "--no-gpu",
             "--headless",
@@ -1129,7 +1229,7 @@ if __name__ == "__main__":
         sys.exit(0)
     
     chrome_options = webdriver.ChromeOptions()
-    chrome_options.add_argument("user-data-dir=./user-data")
+    chrome_options.add_argument("user-data-dir=" + os.path.abspath("./user-data"))
     chrome_options.add_experimental_option("prefs", {
         "download.default_directory": os.path.abspath(download_dir),
         "download.prompt_for_download": False,
